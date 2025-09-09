@@ -2,11 +2,15 @@
   "name": "partial-evaluation",
   "author": "James S",
   "version": "1.0.0",
+  "type": "module",
   "main": "index.js",
   "scripts": {
     "test": "node run-tests.js"
   },
   "keywords": [],
   "license": "ISC",
-  "description": ""
+  "description": "",
+  "dependencies": {
+    "acorn-loose": "^8.4.0"
+  }
 }

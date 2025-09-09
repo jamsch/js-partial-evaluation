@@ -1,8 +1,14 @@
+// @ts-check
 "use strict";
 
-const fs = require("fs");
-const vm = require("vm");
+import fs from "node:fs";
+import vm from "node:vm";
+import { parse } from "acorn-loose";
 
+/**
+ * Read entire stdin as UTF-8 text.
+ * @returns {Promise<string>}
+ */
 function readStdin() {
   return new Promise((resolve) => {
     if (process.stdin.isTTY) {
@@ -16,11 +22,20 @@ function readStdin() {
   });
 }
 
+/**
+ * Create a console with no-op methods for sandboxed evaluation.
+ * @returns {{log:(...args:any[])=>void,error:(...args:any[])=>void,warn:(...args:any[])=>void,info:(...args:any[])=>void,debug:(...args:any[])=>void}}
+ */
 function createSilentConsole() {
   const noop = () => {};
   return { log: noop, error: noop, warn: noop, info: noop, debug: noop };
 }
 
+/**
+ * Serialize a JS value into inline JavaScript source.
+ * @param {any} value
+ * @returns {string}
+ */
 function serializeValue(value) {
   const type = typeof value;
   if (value === null) return "null";
@@ -32,11 +47,87 @@ function serializeValue(value) {
   // functions / symbols / others
   try {
     return String(value);
-  } catch (_) {
+  } catch {
     return "undefined";
   }
 }
 
+/**
+ * extract callable definitions appearing before a given position.
+ * Includes function declarations and variable declarations initialized
+ * to function/arrow expressions.
+ * @param {string} code
+ * @param {number} position
+ * @returns {string}
+ */
+function extractHoistablePrelude(code, position) {
+  try {
+    const ast = parse(code, {
+      ecmaVersion: "latest",
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true,
+      sourceType: "script",
+      locations: false,
+      ranges: true,
+    });
+    const chunks = [];
+    const seen = new Set();
+
+    /**
+     * push a slice of code to the chunks array
+     *
+     * @param {number} start
+     * @param {number} end
+     */
+    function pushSlice(start, end) {
+      if (typeof start !== "number" || typeof end !== "number") return;
+      if (start >= position) return;
+      const key = `${start}:${end}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      chunks.push(code.slice(start, end));
+    }
+
+    function visit(node) {
+      if (!node || typeof node.type !== "string") return;
+      if (typeof node.start === "number" && node.start >= position) return;
+      if (node.type === "FunctionDeclaration") {
+        pushSlice(node.start, node.end);
+      } else if (node.type === "VariableDeclaration") {
+        for (const decl of node.declarations || []) {
+          const init = decl && decl.init;
+          if (
+            init &&
+            (init.type === "FunctionExpression" ||
+              init.type === "ArrowFunctionExpression")
+          ) {
+            pushSlice(node.start, node.end);
+            break;
+          }
+        }
+      }
+      for (const key of Object.keys(node)) {
+        const val = node[key];
+        if (!val) continue;
+        if (Array.isArray(val)) {
+          for (const item of val) visit(item);
+        } else if (typeof val === "object" && typeof val.type === "string") {
+          visit(val);
+        }
+      }
+    }
+
+    visit(ast);
+    return chunks.join("\n\n");
+  } catch (_) {
+    return "";
+  }
+}
+/**
+ * Evaluate all inline `/** @eval *\/ ... /** @endeval *\/` expressions.
+ * @param {string} source
+ * @returns {string}
+ */
 function evaluateBlocks(source) {
   const evalOpen = /\/\*\*\s*@eval\s*\*\//;
   const evalClose = /\/\*\*\s*@endeval\s*\*\//;
@@ -51,12 +142,7 @@ function evaluateBlocks(source) {
     const blockStart = match.index;
     const blockEnd = blockStart + match[0].length;
     const fullBefore = working.slice(0, blockStart);
-    const lastSemi = fullBefore.lastIndexOf(";");
-    const lastNewline = fullBefore.lastIndexOf("\n");
-    const lastBrace = fullBefore.lastIndexOf("}");
-    const preludeCut = Math.max(lastSemi, lastNewline, lastBrace);
-    const contextCode =
-      preludeCut >= 0 ? fullBefore.slice(0, preludeCut + 1) : "";
+    const contextCode = extractHoistablePrelude(fullBefore, blockStart);
     let beforeCode = fullBefore;
     const exprRaw = match[1].trim();
 
@@ -68,7 +154,7 @@ function evaluateBlocks(source) {
     try {
       vm.runInContext(contextCode, sandbox, { timeout: 1000 });
     } catch (e) {
-      // If we cannot prepare context, skip this block
+      console.error(`Failed to prepare context for block: ${e}`);
       continue;
     }
 
@@ -90,6 +176,10 @@ function evaluateBlocks(source) {
   return working;
 }
 
+/**
+ * CLI entrypoint.
+ * @returns {Promise<void>}
+ */
 async function main() {
   const stdinPath = (await readStdin()).trim();
   const pathArg = process.argv[2] ? String(process.argv[2]) : "";

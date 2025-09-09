@@ -1,13 +1,20 @@
+// @ts-check
 "use strict";
 
-const fs = require("fs");
-const path = require("path");
-const { spawnSync } = require("child_process");
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, ".");
 const TESTS_DIR = path.join(ROOT, "tests");
 const COMPILE = path.join(ROOT, "compile.js");
 
+/**
+ * @param {string} file
+ */
 function run(file) {
   const res = spawnSync("node", [COMPILE, file], { encoding: "utf8" });
   if (res.error) throw res.error;
