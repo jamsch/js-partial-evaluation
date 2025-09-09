@@ -118,15 +118,19 @@ function extractHoistablePrelude(code, position) {
   }
 }
 /**
- * Evaluate all inline `/** @eval *\/ ... /** @endeval *\/` expressions.
+ * Evaluate all inline expressions and replace them.
+ * Supports markers:
+ *  - /** @eval *\/ ... /** @endeval *\/ (sync expression)
+ *  - /** @evalAsync *\/ ... /** @endeval *\/ (awaited expression)
  * @param {string} source
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function evaluateBlocks(source) {
+async function evaluateBlocks(source) {
   const evalOpen = /\/\*\*\s*@eval\s*\*\//;
+  const evalAsyncOpen = /\/\*\*\s*@evalAsync\s*\*\//;
   const evalClose = /\/\*\*\s*@endeval\s*\*\//;
   const blockRegex = new RegExp(
-    String.raw`${evalOpen.source}([\s\S]*?)${evalClose.source}`,
+    String.raw`(${evalOpen.source}|${evalAsyncOpen.source})([\s\S]*?)${evalClose.source}`,
     "g"
   );
 
@@ -138,12 +142,26 @@ function evaluateBlocks(source) {
     const fullBefore = working.slice(0, blockStart);
     const contextCode = extractHoistablePrelude(fullBefore, blockStart);
     let beforeCode = fullBefore;
-    const exprRaw = match[1].trim();
+    const isAsync = new RegExp(`^${evalAsyncOpen.source}$`).test(match[1]);
+    const exprRaw = match[2].trim();
 
     const sandbox = { console: createSilentConsole(), module: {}, exports: {} };
     vm.createContext(sandbox);
     sandbox.globalThis = sandbox;
     sandbox.global = sandbox;
+    // Provide timers for async expressions
+    // eslint-disable-next-line no-undef
+    sandbox.setTimeout =
+      typeof setTimeout !== "undefined" ? setTimeout : undefined;
+    // eslint-disable-next-line no-undef
+    sandbox.clearTimeout =
+      typeof clearTimeout !== "undefined" ? clearTimeout : undefined;
+    // eslint-disable-next-line no-undef
+    sandbox.setInterval =
+      typeof setInterval !== "undefined" ? setInterval : undefined;
+    // eslint-disable-next-line no-undef
+    sandbox.clearInterval =
+      typeof clearInterval !== "undefined" ? clearInterval : undefined;
 
     try {
       vm.runInContext(contextCode, sandbox, { timeout: 1000 });
@@ -154,9 +172,12 @@ function evaluateBlocks(source) {
 
     let value;
     try {
-      value = vm.runInContext(`(${exprRaw})`, sandbox, { timeout: 1000 });
+      value = vm.runInContext(`(${exprRaw})`, sandbox, { timeout: 2000 });
     } catch (_) {
-      value = vm.runInContext(exprRaw, sandbox, { timeout: 1000 });
+      value = vm.runInContext(exprRaw, sandbox, { timeout: 2000 });
+    }
+    if (isAsync) {
+      value = await value;
     }
     const serialized = serializeValue(value);
     let afterSegment = working.slice(blockEnd);
@@ -194,7 +215,7 @@ async function main() {
     process.exit(1);
   }
 
-  const compiled = evaluateBlocks(source);
+  const compiled = await evaluateBlocks(source);
   // Output the full compiled file
   process.stdout.write(compiled);
 }
