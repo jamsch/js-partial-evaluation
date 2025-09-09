@@ -81,7 +81,9 @@ function extractHoistablePrelude(code, position) {
      */
     function pushSlice(start, end) {
       if (typeof start !== "number" || typeof end !== "number") return;
-      if (start >= position) return;
+      // Only include nodes that finish strictly before the marker position,
+      // to avoid slicing incomplete declarations like `const x =`.
+      if (end >= position) return;
       const key = `${start}:${end}`;
       if (seen.has(key)) return;
       seen.add(key);
@@ -94,17 +96,9 @@ function extractHoistablePrelude(code, position) {
       if (node.type === "FunctionDeclaration") {
         pushSlice(node.start, node.end);
       } else if (node.type === "VariableDeclaration") {
-        for (const decl of node.declarations || []) {
-          const init = decl && decl.init;
-          if (
-            init &&
-            (init.type === "FunctionExpression" ||
-              init.type === "ArrowFunctionExpression")
-          ) {
-            pushSlice(node.start, node.end);
-            break;
-          }
-        }
+        // Include all variable declarations so that constants and values
+        // defined prior to the marker are in scope for evaluation
+        pushSlice(node.start, node.end);
       }
       for (const key of Object.keys(node)) {
         const val = node[key];
